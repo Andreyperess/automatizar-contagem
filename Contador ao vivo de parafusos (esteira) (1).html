@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Contador ao vivo de parafusos (esteira)</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--tx:#1b2330;--mut:#667085;--bd:#dde1e8;--pri:#1f6feb;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#12161c;--card:#1b212a;--tx:#e8ecf2;--mut:#9aa4b2;--bd:#2d3643;--pri:#5b9dff;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#12161c;--card:#1b212a;--tx:#e8ecf2;--mut:#9aa4b2;--bd:#2d3643;--pri:#5b9dff;color-scheme:dark}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--tx);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:760px;margin:0 auto;padding:16px}
+h1{font-size:1.3rem;margin:4px 0 12px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:14px;margin-bottom:14px}
+.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-top:10px}
+label{display:block;font-size:.8rem;color:var(--mut);margin-bottom:3px}
+input,select{width:100%;padding:10px;border:1px solid var(--bd);border-radius:8px;background:var(--bg);color:var(--tx);font-size:1rem}
+input[type=range]{padding:0}
+button,.btn{display:inline-block;padding:11px 16px;border:0;border-radius:8px;background:var(--pri);color:#fff;font-size:.95rem;cursor:pointer;margin:0 6px 6px 0}
+button.sec,.btn.sec{background:transparent;color:var(--tx);border:1px solid var(--bd)}
+canvas{width:100%;height:auto;border-radius:8px;border:1px solid var(--bd);display:block;background:#000}
+.big{font-size:4rem;font-weight:800;line-height:1}
+.mut{color:var(--mut);font-size:.85rem}
+.top{display:flex;justify-content:space-between;align-items:flex-end;gap:10px;flex-wrap:wrap}
+</style>
+</head>
+<body>
+<main>
+<h1>Contador ao vivo de parafusos</h1>
+
+<section class="card">
+  <div class="top">
+    <div><div class="mut">Total contado</div><div class="big" id="tot">0</div></div>
+    <div style="text-align:right"><div class="mut">Na imagem agora</div><div style="font-size:1.6rem;font-weight:700" id="now">0</div></div>
+  </div>
+  <p class="mut" id="peso"></p>
+  <canvas id="cv" width="320" height="240"></canvas>
+  <p class="mut" id="msg">Aponte a câmera de cima para a esteira. A linha amarela é a linha de contagem: cada parafuso é contado ao cruzá-la.</p>
+  <button id="cam">Iniciar câmera</button>
+  <label class="btn sec" for="vid">Testar com vídeo</label><input id="vid" type="file" accept="video/*" hidden>
+  <button class="sec" id="zer">Zerar</button>
+  <button class="sec" id="mais">+1</button><button class="sec" id="menos">−1</button>
+</section>
+
+<section class="card">
+  <div class="row">
+    <div><label>Sentido da esteira (na imagem)</label>
+      <select id="dir"><option value="x+">Esquerda → direita</option><option value="x-">Direita → esquerda</option><option value="y+">Cima → baixo</option><option value="y-">Baixo → cima</option></select></div>
+    <div><label>Posição da linha</label><input id="lin" type="range" min="15" max="85" value="50"></div>
+    <div><label>Sensibilidade (contraste mínimo)</label><input id="sen" type="range" min="10" max="90" value="35"></div>
+    <div><label>Área mínima (px²)</label><input id="amin" inputmode="decimal" value="25"></div>
+    <div><label>Área de 1 parafuso (px²)</label><input id="aref" inputmode="decimal" placeholder="Automático"></div>
+    <div><label>Peso unitário (g)</label><input id="unit" inputmode="decimal" placeholder="Ex: 12,4"></div>
+  </div>
+  <p class="mut" id="info"></p>
+  <p class="mut">Dicas: câmera fixa e parada, luz uniforme, esteira lisa e de cor bem diferente dos parafusos (esteira clara para peças escuras). Parafusos encostados são estimados pela área (a área de 1 parafuso é aprendida sozinha; informe-a se souber). Esteira devagar ou com peças espaçadas dá contagem mais exata. A câmera exige página com https e permissão do navegador.</p>
+</section>
+</main>
+
+<script>
+(function(){
+  var $=function(i){return document.getElementById(i)};
+  var cv=$("cv"),ctx=cv.getContext("2d",{willReadFrequently:true}),vid=document.createElement("video");
+  vid.setAttribute("playsinline","");vid.muted=true;vid.loop=true;
+  var tracks=[],nid=1,total=0,samples=[],running=false,last=0,refAuto=0;
+  function num(v){var n=parseFloat(String(v).replace(",","."));return isNaN(n)?null:n}
+  function med(a){var s=a.slice().sort(function(x,y){return x-y});return s[Math.floor(s.length/2)]}
+  function show(){
+    $("tot").textContent=total;
+    var u=num($("unit").value);
+    $("peso").textContent=u?("Peso estimado: "+(total*u).toLocaleString("pt-BR",{maximumFractionDigits:1})+" g"):"";
+  }
+
+  function frame(t){
+    if(!running)return;
+    requestAnimationFrame(frame);
+    if(t-last<50||vid.readyState<2)return;
+    last=t;
+    var W=320,H=Math.max(2,Math.round(W*vid.videoHeight/vid.videoWidth))||240;
+    if(cv.width!==W||cv.height!==H){cv.width=W;cv.height=H}
+    ctx.drawImage(vid,0,0,W,H);
+    var d=ctx.getImageData(0,0,W,H).data,N=W*H,g=new Uint8Array(N),h=new Array(256).fill(0),i;
+    for(i=0;i<N;i++){var v=(0.299*d[i*4]+0.587*d[i*4+1]+0.114*d[i*4+2])|0;g[i]=v;h[v]++}
+    var mode=0,best=0,k;
+    for(k=2;k<254;k++){var sm=h[k-2]+h[k-1]+h[k]+h[k+1]+h[k+2];if(sm>best){best=sm;mode=k}}
+    var T=+$("sen").value,m=new Uint8Array(N);
+    for(i=0;i<N;i++)m[i]=Math.abs(g[i]-mode)>T?1:0;
+
+    var vis=new Uint8Array(N),st=new Int32Array(N),blobs=[],amin=num($("amin").value)||25,s0,dx,dy;
+    for(s0=0;s0<N;s0++){
+      if(!m[s0]||vis[s0])continue;
+      var sp=0,a=0,sx=0,sy=0,x0=W,y0=H,x1=0,y1=0;
+      st[sp++]=s0;vis[s0]=1;
+      while(sp){
+        var p=st[--sp],px=p%W,py=(p-px)/W;
+        a++;sx+=px;sy+=py;
+        if(px<x0)x0=px;if(px>x1)x1=px;if(py<y0)y0=py;if(py>y1)y1=py;
+        for(dy=-1;dy<=1;dy++)for(dx=-1;dx<=1;dx++){
+          var nx=px+dx,ny=py+dy;
+          if(nx<0||ny<0||nx>=W||ny>=H)continue;
+          var q=ny*W+nx;
+          if(m[q]&&!vis[q]){vis[q]=1;st[sp++]=q}
+        }
+      }
+      if(a>=amin&&a<N*0.5)blobs.push({a:a,cx:sx/a,cy:sy/a,x0:x0,y0:y0,x1:x1,y1:y1,edge:(x0<=1||y0<=1||x1>=W-2||y1>=H-2)});
+    }
+
+    var dir=$("dir").value,ax=dir[0],sg=dir[1]==="+"?1:-1,size=ax==="x"?W:H,L=$("lin").value/100*size,maxD=0.25*Math.max(W,H);
+    tracks.forEach(function(t){t.hit=false});
+    blobs.forEach(function(b){
+      var pos=ax==="x"?b.cx:b.cy,bt=null,bd=maxD;
+      tracks.forEach(function(t){
+        if(t.hit)return;
+        var dd=Math.hypot(t.cx-b.cx,t.cy-b.cy);
+        if(dd<bd){bd=dd;bt=t}
+      });
+      if(!bt){bt={id:nid++,pos:pos,cnt:false,maxA:0,edge:false,miss:0};tracks.push(bt)}
+      var prev=bt.pos;
+      bt.hit=true;bt.miss=0;bt.cx=b.cx;bt.cy=b.cy;bt.pos=pos;bt.maxA=Math.max(bt.maxA,b.a);if(b.edge)bt.edge=true;
+      b.t=bt;
+      if(!bt.cnt&&((sg>0&&prev<L&&pos>=L)||(sg<0&&prev>L&&pos<=L))){
+        bt.cnt=true;
+        var ref=num($("aref").value)||refAuto,n=ref?Math.max(1,Math.round(bt.maxA/ref)):1;
+        total+=n;bt.n=n;
+      }
+    });
+    tracks=tracks.filter(function(t){
+      if(!t.hit){
+        t.miss++;
+        if(t.miss>6){if(!t.edge||t.cnt)samples.push(t.maxA);if(samples.length>40)samples.shift();if(samples.length>=4)refAuto=med(samples);return false}
+      }
+      return true;
+    });
+
+    ctx.lineWidth=2;ctx.font="bold 14px sans-serif";
+    ctx.strokeStyle="#ffd600";ctx.beginPath();
+    if(ax==="x"){ctx.moveTo(L,0);ctx.lineTo(L,H)}else{ctx.moveTo(0,L);ctx.lineTo(W,L)}
+    ctx.stroke();
+    var ref2=num($("aref").value)||refAuto;
+    blobs.forEach(function(b){
+      var q=ref2?Math.max(1,Math.round(b.a/ref2)):1,c=b.t&&b.t.cnt?"#00c853":"#ff5252";
+      ctx.strokeStyle=c;ctx.fillStyle=c;
+      ctx.strokeRect(b.x0,b.y0,b.x1-b.x0,b.y1-b.y0);
+      if(q>1)ctx.fillText("x"+q,b.x0,Math.max(12,b.y0-3));
+    });
+    $("now").textContent=blobs.length;
+    $("info").textContent="Área de 1 parafuso: "+(ref2?Math.round(ref2)+" px²"+(num($("aref").value)?" (manual)":" (aprendida)"):"ainda aprendendo…")+" · fundo detectado: tom "+mode;
+    show();
+  }
+
+  function start(){if(!running){running=true;requestAnimationFrame(frame)}}
+  $("cam").onclick=function(){
+    if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){$("msg").textContent="Câmera indisponível neste navegador/página. Abra o link diretamente no celular, em https.";return}
+    navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"},width:{ideal:640},height:{ideal:480}},audio:false})
+    .then(function(s){vid.srcObject=s;return vid.play()})
+    .then(function(){$("msg").textContent="Câmera ativa. Ajuste o sentido da esteira e a posição da linha.";start()})
+    .catch(function(e){$("msg").textContent="Não foi possível abrir a câmera ("+e.name+"). Permita o acesso ou abra o link em tela cheia no navegador."});
+  };
+  $("vid").onchange=function(e){
+    var f=e.target.files&&e.target.files[0];if(!f)return;
+    vid.srcObject=null;vid.src=URL.createObjectURL(f);
+    vid.play().then(function(){$("msg").textContent="Reproduzindo vídeo de teste.";start()});
+  };
+  $("zer").onclick=function(){total=0;tracks=[];show()};
+  $("mais").onclick=function(){total++;show()};
+  $("menos").onclick=function(){total=Math.max(0,total-1);show()};
+  $("unit").oninput=show;
+})();
+</script>
+</body>
+</html>
