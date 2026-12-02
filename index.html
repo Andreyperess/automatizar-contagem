@@ -40,6 +40,7 @@ canvas{width:100%;height:auto;border-radius:8px;border:1px solid var(--bd);displ
   <p class="mut" id="msg">Aponte a câmera de cima para a esteira. A linha amarela é a linha de contagem: cada parafuso é contado ao cruzá-la.</p>
   <button id="cam">Iniciar câmera</button>
   <label class="btn sec" for="vid">Testar com vídeo</label><input id="vid" type="file" accept="video/*" hidden>
+  <button id="aprende">Aprender parafuso</button>
   <button class="sec" id="zer">Zerar</button>
   <button class="sec" id="mais">+1</button><button class="sec" id="menos">−1</button>
 </section>
@@ -52,6 +53,7 @@ canvas{width:100%;height:auto;border-radius:8px;border:1px solid var(--bd);displ
     <div><label>Sensibilidade (contraste mínimo)</label><input id="sen" type="range" min="10" max="90" value="35"></div>
     <div><label>Área mínima (px²)</label><input id="amin" inputmode="decimal" value="25"></div>
     <div><label>Área de 1 parafuso (px²)</label><input id="aref" inputmode="decimal" placeholder="Automático"></div>
+    <div><label>Alongamento mínimo (parafuso é comprido)</label><input id="elo" inputmode="decimal" value="2"></div>
     <div><label>Peso unitário (g)</label><input id="unit" inputmode="decimal" placeholder="Ex: 12,4"></div>
   </div>
   <p class="mut" id="info"></p>
@@ -64,7 +66,7 @@ canvas{width:100%;height:auto;border-radius:8px;border:1px solid var(--bd);displ
   var $=function(i){return document.getElementById(i)};
   var cv=$("cv"),ctx=cv.getContext("2d",{willReadFrequently:true}),vid=document.createElement("video");
   vid.setAttribute("playsinline","");vid.muted=true;vid.loop=true;
-  var tracks=[],nid=1,total=0,samples=[],running=false,last=0,refAuto=0;
+  var cand=[],tracks=[],nid=1,total=0,samples=[],running=false,last=0,refAuto=0;
   function num(v){var n=parseFloat(String(v).replace(",","."));return isNaN(n)?null:n}
   function med(a){var s=a.slice().sort(function(x,y){return x-y});return s[Math.floor(s.length/2)]}
   function show(){
@@ -91,11 +93,11 @@ canvas{width:100%;height:auto;border-radius:8px;border:1px solid var(--bd);displ
     var vis=new Uint8Array(N),st=new Int32Array(N),blobs=[],amin=num($("amin").value)||25,s0,dx,dy;
     for(s0=0;s0<N;s0++){
       if(!m[s0]||vis[s0])continue;
-      var sp=0,a=0,sx=0,sy=0,x0=W,y0=H,x1=0,y1=0;
+      var sp=0,a=0,sx=0,sy=0,sxx=0,syy=0,sxy=0,x0=W,y0=H,x1=0,y1=0;
       st[sp++]=s0;vis[s0]=1;
       while(sp){
         var p=st[--sp],px=p%W,py=(p-px)/W;
-        a++;sx+=px;sy+=py;
+        a++;sx+=px;sy+=py;sxx+=px*px;syy+=py*py;sxy+=px*py;
         if(px<x0)x0=px;if(px>x1)x1=px;if(py<y0)y0=py;if(py>y1)y1=py;
         for(dy=-1;dy<=1;dy++)for(dx=-1;dx<=1;dx++){
           var nx=px+dx,ny=py+dy;
@@ -104,9 +106,18 @@ canvas{width:100%;height:auto;border-radius:8px;border:1px solid var(--bd);displ
           if(m[q]&&!vis[q]){vis[q]=1;st[sp++]=q}
         }
       }
-      if(a>=amin&&a<N*0.5)blobs.push({a:a,cx:sx/a,cy:sy/a,x0:x0,y0:y0,x1:x1,y1:y1,edge:(x0<=1||y0<=1||x1>=W-2||y1>=H-2)});
+      if(a>=amin&&a<N*0.5){
+        var mx=sx/a,my=sy/a,cxx=sxx/a-mx*mx+0.083,cyy=syy/a-my*my+0.083,cxy=sxy/a-mx*my,tr=cxx+cyy,dt=Math.sqrt(Math.max(0,(cxx-cyy)*(cxx-cyy)/4+cxy*cxy)),l1=tr/2+dt,l2=Math.max(0.01,tr/2-dt);
+        blobs.push({a:a,el:Math.sqrt(l1/l2),cx:mx,cy:my,x0:x0,y0:y0,x1:x1,y1:y1,edge:(x0<=1||y0<=1||x1>=W-2||y1>=H-2)});
+      }
     }
 
+    cand=blobs;
+    var rf=num($("aref").value)||refAuto,minEl=num($("elo").value)||2;
+    blobs=blobs.filter(function(b){
+      if(b.el>=minEl)return rf?(b.a>=0.5*rf&&b.a<=5*rf):b.a<N*0.1;
+      return rf&&b.a>=1.8*rf&&b.a<=5*rf&&b.el>=1.3;
+    });
     var dir=$("dir").value,ax=dir[0],sg=dir[1]==="+"?1:-1,size=ax==="x"?W:H,L=$("lin").value/100*size,maxD=0.25*Math.max(W,H);
     tracks.forEach(function(t){t.hit=false});
     blobs.forEach(function(b){
@@ -129,7 +140,7 @@ canvas{width:100%;height:auto;border-radius:8px;border:1px solid var(--bd);displ
     tracks=tracks.filter(function(t){
       if(!t.hit){
         t.miss++;
-        if(t.miss>6){if(!t.edge||t.cnt)samples.push(t.maxA);if(samples.length>40)samples.shift();if(samples.length>=4)refAuto=med(samples);return false}
+        if(t.miss>6){if((!t.edge||t.cnt)&&(!refAuto||t.maxA<1.5*refAuto))samples.push(t.maxA);if(samples.length>40)samples.shift();if(samples.length>=4)refAuto=med(samples);return false}
       }
       return true;
     });
@@ -162,6 +173,12 @@ canvas{width:100%;height:auto;border-radius:8px;border:1px solid var(--bd);displ
     var f=e.target.files&&e.target.files[0];if(!f)return;
     vid.srcObject=null;vid.src=URL.createObjectURL(f);
     vid.play().then(function(){$("msg").textContent="Reproduzindo vídeo de teste.";start()});
+  };
+  $("aprende").onclick=function(){
+    var c=cand.filter(function(b){return !b.edge&&b.el>=1.5}).sort(function(a,b){return b.el-a.el})[0];
+    if(!c){$("msg").textContent="Nenhum parafuso inteiro visível. Deixe UM parafuso sozinho na esteira, parado no meio da imagem, e toque de novo.";return}
+    $("aref").value=Math.round(c.a);$("elo").value=Math.max(1.5,c.el*0.6).toFixed(1);
+    $("msg").textContent="Aprendido: parafuso de "+Math.round(c.a)+" px². Agora só objetos desse tamanho e formato comprido são contados.";
   };
   $("zer").onclick=function(){total=0;tracks=[];show()};
   $("mais").onclick=function(){total++;show()};
