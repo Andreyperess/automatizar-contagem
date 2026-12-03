@@ -21,7 +21,7 @@ input[type=range]{padding:0}
 button,.btn{display:inline-block;padding:11px 16px;border:0;border-radius:8px;background:var(--pri);color:#fff;font-size:.95rem;cursor:pointer;margin:0 6px 6px 0}
 button.sec,.btn.sec{background:transparent;color:var(--tx);border:1px solid var(--bd)}
 canvas{width:100%;height:auto;border-radius:8px;border:1px solid var(--bd);display:block;background:#000}
-.big{font-size:4rem;font-weight:800;line-height:1}
+.big{font-size:6.5rem;font-weight:800;line-height:1;font-variant-numeric:tabular-nums}
 .mut{color:var(--mut);font-size:.85rem}
 .top{display:flex;justify-content:space-between;align-items:flex-end;gap:10px;flex-wrap:wrap}
 </style>
@@ -35,8 +35,9 @@ canvas{width:100%;height:auto;border-radius:8px;border:1px solid var(--bd);displ
     <div><div class="mut">Total contado</div><div class="big" id="tot">0</div></div>
     <div style="text-align:right"><div class="mut">Na imagem agora</div><div style="font-size:1.6rem;font-weight:700" id="now">0</div></div>
   </div>
-  <p class="mut" id="peso"></p>
+  <p class="mut" id="peso"></p><p id="prog" style="font-weight:700;margin:0 0 8px"></p>
   <canvas id="cv" width="320" height="240"></canvas>
+  <div class="mut" id="log" style="margin-top:8px;min-height:1.4em"></div>
   <p class="mut" id="msg">Aponte a câmera de cima para a esteira. A linha amarela é a linha de contagem: cada parafuso é contado ao cruzá-la.</p>
   <button id="cam">Iniciar câmera</button>
   <label class="btn sec" for="vid">Testar com vídeo</label><input id="vid" type="file" accept="video/*" hidden>
@@ -54,6 +55,7 @@ canvas{width:100%;height:auto;border-radius:8px;border:1px solid var(--bd);displ
     <div><label>Área mínima (px²)</label><input id="amin" inputmode="decimal" value="25"></div>
     <div><label>Área de 1 parafuso (px²)</label><input id="aref" inputmode="decimal" placeholder="Automático"></div>
     <div><label>Alongamento mínimo (parafuso é comprido)</label><input id="elo" inputmode="decimal" value="2"></div>
+    <div><label>Meta de peças (avisa ao atingir)</label><input id="meta" inputmode="numeric" placeholder="Ex: 100"></div>
     <div><label>Peso unitário (g)</label><input id="unit" inputmode="decimal" placeholder="Ex: 12,4"></div>
   </div>
   <p class="mut" id="info"></p>
@@ -66,11 +68,15 @@ canvas{width:100%;height:auto;border-radius:8px;border:1px solid var(--bd);displ
   var $=function(i){return document.getElementById(i)};
   var cv=$("cv"),ctx=cv.getContext("2d",{willReadFrequently:true}),vid=document.createElement("video");
   vid.setAttribute("playsinline","");vid.muted=true;vid.loop=true;
-  var cand=[],tracks=[],nid=1,total=0,samples=[],running=false,last=0,refAuto=0;
+  var gvx=0,gvy=0,log=[],hitMeta=false,cand=[],tracks=[],nid=1,total=0,samples=[],running=false,last=0,refAuto=0;
   function num(v){var n=parseFloat(String(v).replace(",","."));return isNaN(n)?null:n}
   function med(a){var s=a.slice().sort(function(x,y){return x-y});return s[Math.floor(s.length/2)]}
+  function addLog(n,corr){log.unshift((new Date()).toLocaleTimeString("pt-BR")+"  +"+n+(corr?" (correção de grupo)":""));if(log.length>8)log.pop();$("log").innerHTML=log.join("<br>")}
+  function beep(){try{var ac=new (window.AudioContext||window.webkitAudioContext)(),o=ac.createOscillator();o.connect(ac.destination);o.frequency.value=880;o.start();setTimeout(function(){o.stop()},400)}catch(e){}if(navigator.vibrate)navigator.vibrate(300)}
   function show(){
     $("tot").textContent=total;
+    var mt=num($("meta").value);
+    if(mt){$("prog").textContent=total>=mt?"Meta "+mt+" atingida ✔ (contado: "+total+")":"Meta: "+total+" / "+mt+" · faltam "+(mt-total);if(total>=mt&&!hitMeta){hitMeta=true;beep()}if(total<mt)hitMeta=false}else $("prog").textContent="";
     var u=num($("unit").value);
     $("peso").textContent=u?("Peso estimado: "+(total*u).toLocaleString("pt-BR",{maximumFractionDigits:1})+" g"):"";
   }
@@ -78,7 +84,7 @@ canvas{width:100%;height:auto;border-radius:8px;border:1px solid var(--bd);displ
   function frame(t){
     if(!running)return;
     requestAnimationFrame(frame);
-    if(t-last<50||vid.readyState<2)return;
+    if(t-last<25||vid.readyState<2)return;
     last=t;
     var W=320,H=Math.max(2,Math.round(W*vid.videoHeight/vid.videoWidth))||240;
     if(cv.width!==W||cv.height!==H){cv.width=W;cv.height=H}
@@ -119,28 +125,29 @@ canvas{width:100%;height:auto;border-radius:8px;border:1px solid var(--bd);displ
       return rf&&b.a>=1.8*rf&&b.a<=5*rf&&b.el>=1.3;
     });
     var dir=$("dir").value,ax=dir[0],sg=dir[1]==="+"?1:-1,size=ax==="x"?W:H,L=$("lin").value/100*size,maxD=0.25*Math.max(W,H);
-    tracks.forEach(function(t){t.hit=false});
+    tracks.forEach(function(t){t.hit=false});var vxs=[],vys=[];
     blobs.forEach(function(b){
       var pos=ax==="x"?b.cx:b.cy,bt=null,bd=maxD;
       tracks.forEach(function(t){
         if(t.hit)return;
-        var dd=Math.hypot(t.cx-b.cx,t.cy-b.cy);
+        var dd=Math.hypot(t.cx+gvx-b.cx,t.cy+gvy-b.cy);
         if(dd<bd){bd=dd;bt=t}
       });
       if(!bt){bt={id:nid++,pos:pos,cnt:false,maxA:0,edge:false,miss:0};tracks.push(bt)}
-      var prev=bt.pos;
+      var prev=bt.pos;if(bt.cx!==undefined){vxs.push(b.cx-bt.cx);vys.push(b.cy-bt.cy)}
       bt.hit=true;bt.miss=0;bt.cx=b.cx;bt.cy=b.cy;bt.pos=pos;bt.maxA=Math.max(bt.maxA,b.a);if(b.edge)bt.edge=true;
       b.t=bt;
       if(!bt.cnt&&((sg>0&&prev<L&&pos>=L)||(sg<0&&prev>L&&pos<=L))){
         bt.cnt=true;
         var ref=num($("aref").value)||refAuto,n=ref?Math.max(1,Math.round(bt.maxA/ref)):1;
-        total+=n;bt.n=n;
+        total+=n;bt.n=n;addLog(n);
       }
     });
+    if(vxs.length){gvx=0.7*gvx+0.3*med(vxs);gvy=0.7*gvy+0.3*med(vys)}
     tracks=tracks.filter(function(t){
       if(!t.hit){
-        t.miss++;
-        if(t.miss>6){if((!t.edge||t.cnt)&&(!refAuto||t.maxA<1.5*refAuto))samples.push(t.maxA);if(samples.length>40)samples.shift();if(samples.length>=4)refAuto=med(samples);return false}
+        t.miss++;t.cx+=gvx;t.cy+=gvy;
+        if(t.miss>6){var rr=num($("aref").value)||refAuto;if(t.cnt&&rr){var fn=Math.max(1,Math.round(t.maxA/rr));if(fn>t.n){total+=fn-t.n;addLog(fn-t.n,true)}}if((!t.edge||t.cnt)&&(!refAuto||t.maxA<1.5*refAuto))samples.push(t.maxA);if(samples.length>40)samples.shift();if(samples.length>=4)refAuto=med(samples);return false}
       }
       return true;
     });
@@ -180,7 +187,7 @@ canvas{width:100%;height:auto;border-radius:8px;border:1px solid var(--bd);displ
     $("aref").value=Math.round(c.a);$("elo").value=Math.max(1.5,c.el*0.6).toFixed(1);
     $("msg").textContent="Aprendido: parafuso de "+Math.round(c.a)+" px². Agora só objetos desse tamanho e formato comprido são contados.";
   };
-  $("zer").onclick=function(){total=0;tracks=[];show()};
+  $("zer").onclick=function(){total=0;tracks=[];log=[];$("log").innerHTML="";show()};
   $("mais").onclick=function(){total++;show()};
   $("menos").onclick=function(){total=Math.max(0,total-1);show()};
   $("unit").oninput=show;
