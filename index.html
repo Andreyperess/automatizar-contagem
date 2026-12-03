@@ -53,7 +53,7 @@ canvas{width:100%;height:auto;border-radius:8px;border:1px solid var(--bd);displ
     <div><label>Posição da linha</label><input id="lin" type="range" min="15" max="85" value="50"></div>
     <div><label>Sensibilidade (contraste mínimo)</label><input id="sen" type="range" min="10" max="90" value="35"></div>
     <div><label>Área mínima (px²)</label><input id="amin" inputmode="decimal" value="25"></div>
-    <div><label>Área de 1 parafuso (px²)</label><input id="aref" inputmode="decimal" placeholder="Automático"></div>
+    <div><label>Área de 1 parafuso (px²)</label><input id="aref" inputmode="decimal" placeholder="Use Aprender parafuso"></div>
     <div><label>Alongamento mínimo (parafuso é comprido)</label><input id="elo" inputmode="decimal" value="2"></div>
     <div><label>Meta de peças (avisa ao atingir)</label><input id="meta" inputmode="numeric" placeholder="Ex: 100"></div>
     <div><label>Peso unitário (g)</label><input id="unit" inputmode="decimal" placeholder="Ex: 12,4"></div>
@@ -68,7 +68,7 @@ canvas{width:100%;height:auto;border-radius:8px;border:1px solid var(--bd);displ
   var $=function(i){return document.getElementById(i)};
   var cv=$("cv"),ctx=cv.getContext("2d",{willReadFrequently:true}),vid=document.createElement("video");
   vid.setAttribute("playsinline","");vid.muted=true;vid.loop=true;
-  var gvx=0,gvy=0,log=[],hitMeta=false,cand=[],tracks=[],nid=1,total=0,samples=[],running=false,last=0,refAuto=0;
+  var gvx=0,gvy=0,log=[],hitMeta=false,cand=[],tracks=[],nid=1,total=0,samples=[],running=false,last=0,refAuto=0,calm=0,prevMode=-1;
   function num(v){var n=parseFloat(String(v).replace(",","."));return isNaN(n)?null:n}
   function med(a){var s=a.slice().sort(function(x,y){return x-y});return s[Math.floor(s.length/2)]}
   function addLog(n,corr){log.unshift((new Date()).toLocaleTimeString("pt-BR")+"  +"+n+(corr?" (correção de grupo)":""));if(log.length>8)log.pop();$("log").innerHTML=log.join("<br>")}
@@ -94,7 +94,8 @@ canvas{width:100%;height:auto;border-radius:8px;border:1px solid var(--bd);displ
     var mode=0,best=0,k;
     for(k=2;k<254;k++){var sm=h[k-2]+h[k-1]+h[k]+h[k+1]+h[k+2];if(sm>best){best=sm;mode=k}}
     var T=+$("sen").value,m=new Uint8Array(N);
-    for(i=0;i<N;i++)m[i]=Math.abs(g[i]-mode)>T?1:0;
+    var fg=0;for(i=0;i<N;i++){m[i]=Math.abs(g[i]-mode)>T?1:0;fg+=m[i]}
+    if(fg>N*0.12||(prevMode>=0&&Math.abs(mode-prevMode)>10))calm=0;else calm++;prevMode=mode;
 
     var vis=new Uint8Array(N),st=new Int32Array(N),blobs=[],amin=num($("amin").value)||25,s0,dx,dy;
     for(s0=0;s0<N;s0++){
@@ -119,11 +120,11 @@ canvas{width:100%;height:auto;border-radius:8px;border:1px solid var(--bd);displ
     }
 
     cand=blobs;
-    var rf=num($("aref").value)||refAuto,minEl=num($("elo").value)||2;
-    blobs=blobs.filter(function(b){
-      if(b.el>=minEl)return rf?(b.a>=0.5*rf&&b.a<=5*rf):b.a<N*0.1;
-      return rf&&b.a>=1.8*rf&&b.a<=5*rf&&b.el>=1.3;
+    var rf=num($("aref").value),minEl=num($("elo").value)||2,bad=(calm<8||blobs.length>15);
+    blobs=(!rf||bad)?[]:blobs.filter(function(b){
+      return b.a>=0.65*rf&&b.a<=4.4*rf&&b.el>=(b.a<1.5*rf?minEl:1.2);
     });
+    if(bad||!rf)tracks=[];
     var dir=$("dir").value,ax=dir[0],sg=dir[1]==="+"?1:-1,size=ax==="x"?W:H,L=$("lin").value/100*size,maxD=0.25*Math.max(W,H);
     tracks.forEach(function(t){t.hit=false});var vxs=[],vys=[];
     blobs.forEach(function(b){
@@ -133,11 +134,12 @@ canvas{width:100%;height:auto;border-radius:8px;border:1px solid var(--bd);displ
         var dd=Math.hypot(t.cx+gvx-b.cx,t.cy+gvy-b.cy);
         if(dd<bd){bd=dd;bt=t}
       });
-      if(!bt){bt={id:nid++,pos:pos,cnt:false,maxA:0,edge:false,miss:0};tracks.push(bt)}
+      if(!bt){bt={id:nid++,pos:pos,sp:pos,sx:b.cx,sy:b.cy,age:0,cnt:false,maxA:0,edge:false,miss:0};tracks.push(bt)}
       var prev=bt.pos;if(bt.cx!==undefined){vxs.push(b.cx-bt.cx);vys.push(b.cy-bt.cy)}
-      bt.hit=true;bt.miss=0;bt.cx=b.cx;bt.cy=b.cy;bt.pos=pos;bt.maxA=Math.max(bt.maxA,b.a);if(b.edge)bt.edge=true;
+      bt.hit=true;bt.miss=0;bt.age++;bt.cx=b.cx;bt.cy=b.cy;bt.pos=pos;bt.maxA=Math.max(bt.maxA,b.a);if(b.edge)bt.edge=true;
       b.t=bt;
-      if(!bt.cnt&&((sg>0&&prev<L&&pos>=L)||(sg<0&&prev>L&&pos<=L))){
+      var trav=(pos-bt.sp)*sg,lat=Math.abs(ax==="x"?b.cy-bt.sy:b.cx-bt.sx);
+      if(!bt.cnt&&bt.age>=3&&trav>=0.12*size&&lat<=0.6*trav&&!b.edge&&((sg>0&&prev<L&&pos>=L)||(sg<0&&prev>L&&pos<=L))){
         bt.cnt=true;
         var ref=num($("aref").value)||refAuto,n=ref?Math.max(1,Math.round(bt.maxA/ref)):1;
         total+=n;bt.n=n;addLog(n);
@@ -147,7 +149,7 @@ canvas{width:100%;height:auto;border-radius:8px;border:1px solid var(--bd);displ
     tracks=tracks.filter(function(t){
       if(!t.hit){
         t.miss++;t.cx+=gvx;t.cy+=gvy;
-        if(t.miss>6){var rr=num($("aref").value)||refAuto;if(t.cnt&&rr){var fn=Math.max(1,Math.round(t.maxA/rr));if(fn>t.n){total+=fn-t.n;addLog(fn-t.n,true)}}if((!t.edge||t.cnt)&&(!refAuto||t.maxA<1.5*refAuto))samples.push(t.maxA);if(samples.length>40)samples.shift();if(samples.length>=4)refAuto=med(samples);return false}
+        if(t.miss>6){var rr=num($("aref").value)||refAuto;if(t.cnt&&rr){var fn=Math.max(1,Math.round(t.maxA/rr));if(fn>t.n){total+=fn-t.n;addLog(fn-t.n,true)}}if((!t.edge||t.cnt)&&(!refAuto||t.maxA<1.5*refAuto))samples.push(t.maxA);if(samples.length>40)samples.shift();return false}
       }
       return true;
     });
@@ -165,6 +167,8 @@ canvas{width:100%;height:auto;border-radius:8px;border:1px solid var(--bd);displ
     });
     $("now").textContent=blobs.length;
     $("info").textContent="Área de 1 parafuso: "+(ref2?Math.round(ref2)+" px²"+(num($("aref").value)?" (manual)":" (aprendida)"):"ainda aprendendo…")+" · fundo detectado: tom "+mode;
+    if(!ref2)$("info").textContent="Contagem desligada: deixe UM parafuso sozinho, parado, e toque em Aprender parafuso.";
+    else if(bad)$("info").textContent="⚠ Imagem instável ou com objetos demais: contagem pausada. Fixe a câmera.";
     show();
   }
 
@@ -182,8 +186,8 @@ canvas{width:100%;height:auto;border-radius:8px;border:1px solid var(--bd);displ
     vid.play().then(function(){$("msg").textContent="Reproduzindo vídeo de teste.";start()});
   };
   $("aprende").onclick=function(){
-    var c=cand.filter(function(b){return !b.edge&&b.el>=1.5}).sort(function(a,b){return b.el-a.el})[0];
-    if(!c){$("msg").textContent="Nenhum parafuso inteiro visível. Deixe UM parafuso sozinho na esteira, parado no meio da imagem, e toque de novo.";return}
+    var cs=cand.filter(function(b){return !b.edge}),c=(cs.length===1&&cs[0].el>=1.5&&calm>=8)?cs[0]:null;
+    if(!c){$("msg").textContent="Não deu para aprender: vejo "+cs.length+" objeto(s)"+(calm<8?" e a imagem está instável":"")+". Deixe só UM parafuso parado na esteira, câmera fixa, e toque de novo.";return}
     $("aref").value=Math.round(c.a);$("elo").value=Math.max(1.5,c.el*0.6).toFixed(1);
     $("msg").textContent="Aprendido: parafuso de "+Math.round(c.a)+" px². Agora só objetos desse tamanho e formato comprido são contados.";
   };
